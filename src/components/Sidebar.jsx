@@ -1,13 +1,14 @@
 import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
-import { LayoutDashboard, LogOut, CalendarDays, Bell, Settings as SettingsIcon, PenLine } from 'lucide-react';
+import { LayoutDashboard, LogOut, CalendarDays, Bell, Settings as SettingsIcon, PenLine, Menu, X } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { db } from '../firebaseConfig';
 import { collection, onSnapshot, query } from 'firebase/firestore';
 
-const Sidebar = () => {
+const Sidebar = ({ responsive = false }) => {
     const navigate = useNavigate();
     const [unreadCount, setUnreadCount] = useState(0);
+    const [mobileOpen, setMobileOpen] = useState(false);
 
     useEffect(() => {
         const userStr = localStorage.getItem('counseling_currentUser');
@@ -41,15 +42,39 @@ const Sidebar = () => {
             : 'text-white/80 hover:bg-white/10 hover:text-white'
         }`;
 
-    return (
-        <div className="w-64 h-screen bg-primary border-r border-primary/20 flex flex-col p-6 fixed left-0 top-0 shadow-[4px_0_24px_rgba(0,0,0,0.02)] z-40">
-            <div className="flex items-center space-x-3 mb-10 pl-2">
-                <span className="text-xl font-bold text-white leading-tight">
-                    Intelligent College<br/>Counseling System
-                </span>
-            </div>
+    const sidebarClasses = responsive
+        ? `w-64 h-screen bg-primary border-r border-primary/20 flex flex-col p-6 fixed left-0 top-0 shadow-[4px_0_24px_rgba(0,0,0,0.08)] z-50 transform transition-transform duration-200 ease-out ${mobileOpen ? 'translate-x-0' : '-translate-x-full'} lg:translate-x-0`
+        : 'w-64 h-screen bg-primary border-r border-primary/20 flex flex-col p-6 fixed left-0 top-0 shadow-[4px_0_24px_rgba(0,0,0,0.02)] z-40';
 
-            <nav className="flex-1 space-y-2">
+    return (
+        <>
+            {responsive && (
+                <div className="lg:hidden fixed top-0 left-0 right-0 h-16 bg-primary text-white flex items-center justify-between px-4 z-40 shadow-sm">
+                    <span className="font-bold text-base tracking-tight">College Counseling</span>
+                    <button
+                        type="button"
+                        onClick={() => setMobileOpen(prev => !prev)}
+                        className="p-2 rounded-lg hover:bg-white/10 transition-colors"
+                        aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                    >
+                        {mobileOpen ? <X size={22} /> : <Menu size={22} />}
+                    </button>
+                </div>
+            )}
+            {responsive && mobileOpen && (
+                <div
+                    className="lg:hidden fixed inset-0 bg-black/40 z-40"
+                    onClick={() => setMobileOpen(false)}
+                />
+            )}
+            <div className={sidebarClasses}>
+                <div className="flex items-center space-x-3 mb-10 pl-2">
+                    <span className="text-xl font-bold text-white leading-tight">
+                        Intelligent College<br/>Counseling System
+                    </span>
+                </div>
+
+                <nav className="flex-1 space-y-2" onClick={() => responsive && setMobileOpen(false)}>
                 <NavLink to="/dashboard" className={navItemClass}>
                     <LayoutDashboard size={20} />
                     <span className="font-medium">Dashboard</span>
@@ -85,16 +110,17 @@ const Sidebar = () => {
                 </NavLink>
             </nav>
 
-            <div className="mt-auto">
-                <button
-                    onClick={handleLogout}
-                    className="flex items-center space-x-3 w-full p-3 text-red-300 hover:bg-red-500/10 hover:text-red-200 rounded-xl transition-all duration-200"
-                >
-                    <LogOut size={20} />
-                    <span className="font-medium">Logout</span>
-                </button>
+                <div className="mt-auto">
+                    <button
+                        onClick={handleLogout}
+                        className="flex items-center space-x-3 w-full p-3 text-red-300 hover:bg-red-500/10 hover:text-red-200 rounded-xl transition-all duration-200"
+                    >
+                        <LogOut size={20} />
+                        <span className="font-medium">Logout</span>
+                    </button>
+                </div>
             </div>
-        </div>
+        </>
     );
 };
 

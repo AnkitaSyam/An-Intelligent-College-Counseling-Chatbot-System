@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Send, UserRound, ArrowLeft, Calendar, X, CheckCheck } from 'lucide-react';
+import { Send, UserRound, ArrowLeft, Calendar, CheckCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { db, auth } from '../firebaseConfig';
 import {
@@ -23,7 +23,6 @@ const ChatCounselor = () => {
     const [loading, setLoading] = useState(true);
     const [chatMetadata, setChatMetadata] = useState(null);
     const [slots, setSlots] = useState([]);
-    const [showSlotsModal, setShowSlotsModal] = useState(false);
     const [slotTimeStatus, setSlotTimeStatus] = useState('none');
     const messagesEndRef = useRef(null);
 
@@ -187,40 +186,7 @@ const ChatCounselor = () => {
     const chatOpenedByCounselor = chatMetadata?.chatOpenedByCounselor === true && !counselorTimeout;
     const canChat = isSlotApproved && slotTimeStatus === 'active';
     const hasSentFreeMessage = messages.some(m => m.sender === 'student');
-    const isInputEnabled = chatOpenedByCounselor || canChat || !hasSentFreeMessage;
-
-    const handleSelectSlot = async (slot) => {
-        const timeToUse = slot.startTime || slot.time;
-        
-        await updateDoc(doc(db, 'counselorSlots', slot.id), {
-            isBooked: true,
-            status: 'booked',
-            bookedBy: user.email,
-            bookedByEmail: user.email,
-            bookedByUid: user.uid || chatId
-        }).catch(() => {});
-
-        await updateDoc(doc(db, 'counselorChats', chatId), {
-            requestedSlot: { date: slot.date, time: timeToUse, slotId: slot.id },
-            slotStatus: 'requested'
-        });
-        
-        await addDoc(collection(db, 'counselorNotifications'), {
-            text: `Student (${user.email}) requested a slot on ${slot.date} at ${timeToUse}`,
-            type: 'slot_request',
-            chatId,
-            studentEmail: user.email,
-            read: false,
-            createdAt: serverTimestamp()
-        });
-        setShowSlotsModal(false);
-
-        await addDoc(collection(db, 'counselorChats', chatId, 'messages'), {
-            text: `You requested a slot on ${slot.date} at ${timeToUse}. Please wait for counselor approval.`,
-            sender: 'system',
-            createdAt: serverTimestamp()
-        });
-    };
+    const isInputEnabled = true;
 
     const handleSend = async (e) => {
         e.preventDefault();
@@ -228,10 +194,6 @@ const ChatCounselor = () => {
 
         const text = input.trim();
         setInput('');
-
-        if (!isInputEnabled) {
-            return;
-        }
 
         await addDoc(collection(db, 'counselorChats', chatId, 'messages'), {
             text,
@@ -250,14 +212,6 @@ const ChatCounselor = () => {
             dateStr: new Date().toLocaleDateString('en-US'),
             timestamp: serverTimestamp()
         });
-
-        if (!canChat && !hasSentFreeMessage) {
-            await addDoc(collection(db, 'counselorChats', chatId, 'messages'), {
-                text: "Please check Slot Management for any available slots, or wait for the counselor to add one. Come back after booking a slot!",
-                sender: 'system',
-                createdAt: serverTimestamp()
-            });
-        }
 
         await updateDoc(doc(db, 'counselorChats', chatId), {
             lastSenderRole: 'student',
@@ -297,13 +251,13 @@ const ChatCounselor = () => {
                         </div>
                     </div>
                 </div>
-                <button
-                    onClick={() => setShowSlotsModal(true)}
-                    className="flex items-center space-x-2 bg-primary/10 text-primary px-4 py-2 rounded-full hover:bg-primary/20 transition-colors"
+                <Link
+                    to="/slot-management"
+                    className="flex items-center space-x-2 bg-primary/10 text-primary px-4 py-2 rounded-full hover:bg-primary hover:text-white transition-colors"
                 >
                     <Calendar size={18} />
-                    <span className="font-medium text-sm">Select Slot</span>
-                </button>
+                    <span className="font-medium text-sm">Book Appointment</span>
+                </Link>
             </header>
 
             {slotStatus === 'requested' && (
@@ -375,7 +329,7 @@ const ChatCounselor = () => {
                         type="text"
                         value={input}
                         onChange={(e) => setInput(e.target.value)}
-                        placeholder={chatOpenedByCounselor ? "Counselor opened the chat. You can reply..." : (counselorTimeout ? "Chat closed due to 5 mins inactivity." : (canChat ? "Message your counselor..." : (!hasSentFreeMessage ? "Send your first message..." : (slotStatus === 'requested' ? "Waiting for counselor approval..." : (slotTimeStatus === 'upcoming' ? "Waiting for slot to begin..." : (slotTimeStatus === 'expired' ? "Slot expired. Book a new slot." : "Book a slot to start chatting..."))))))}
+                        placeholder="Message your counselor..."
                         disabled={!isInputEnabled}
                         className="flex-1 bg-background border border-gray-200 text-gray-800 px-5 py-3 rounded-full focus:outline-none focus:ring-2 focus:ring-primary focus:bg-white transition-all text-[15px] disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed"
                     />
@@ -387,64 +341,8 @@ const ChatCounselor = () => {
                         <Send size={20} className="ml-1" />
                     </button>
                 </form>
-                {!isInputEnabled && slotTimeStatus !== 'upcoming' && (
-                    <p className="text-center text-xs text-gray-400 mt-2">
-                        Click Select Slot above to book an appointment with your counselor.
-                    </p>
-                )}
+                
             </footer>
-
-            {showSlotsModal && (
-                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-                    <div className="bg-card rounded-2xl p-6 w-full max-w-md shadow-xl border border-gray-100">
-                        <div className="flex justify-between items-center mb-6">
-                            <h3 className="font-bold text-xl text-gray-800">Available Slots</h3>
-                            <button onClick={() => setShowSlotsModal(false)} className="text-gray-400 hover:text-gray-800">
-                                <X size={20} />
-                            </button>
-                        </div>
-
-                        {chatMetadata?.slotStatus === 'requested' && (
-                            <div className="bg-amber-50 text-amber-800 p-3 rounded-lg text-sm border border-amber-100 mb-4">
-                                Slot requested on <strong>{chatMetadata.requestedSlot?.date}</strong> at <strong>{chatMetadata.requestedSlot?.time}</strong>. Waiting for approval.
-                            </div>
-                        )}
-                        {isSlotApproved && approvedSlotDetails && (
-                            <div className="bg-green-50 text-green-800 p-3 rounded-lg text-sm border border-green-100 mb-4">
-                                Approved slot: <strong>{approvedSlotDetails.date}</strong> at <strong>{approvedSlotDetails.time}</strong>
-                            </div>
-                        )}
-
-                        <div className="space-y-3 max-h-[60vh] overflow-y-auto pr-1">
-                            {slots.filter(s => !s.isBooked).length === 0 ? (
-                                <div className="text-center text-gray-500 py-6 bg-gray-50 rounded-xl border border-dashed border-gray-200">
-                                    No slots available. Check back later.
-                                </div>
-                            ) : (
-                                slots.filter(s => !s.isBooked).map(slot => (
-                                    <div key={slot.id} className="flex items-center justify-between p-4 bg-background border border-gray-100 rounded-xl hover:border-primary/30 transition-colors">
-                                        <div className="flex items-center space-x-3">
-                                            <div className="bg-primary/10 p-2 rounded-lg text-primary">
-                                                <Calendar size={20} />
-                                            </div>
-                                            <div>
-                                                <p className="font-bold text-gray-800">{slot.date}</p>
-                                                <p className="text-sm text-gray-500">{slot.time || slot.startTime}</p>
-                                            </div>
-                                        </div>
-                                        <button
-                                            onClick={() => handleSelectSlot(slot)}
-                                            className="text-primary font-medium text-sm bg-primary/10 px-4 py-2 rounded-full hover:bg-primary hover:text-white transition-colors"
-                                        >
-                                            Request
-                                        </button>
-                                    </div>
-                                ))
-                            )}
-                        </div>
-                    </div>
-                </div>
-            )}
         </div>
     );
 };
