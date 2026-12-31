@@ -1,0 +1,205 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc(uid) {
+      return get(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function hasRole(role) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && userDoc(request.auth.uid).data.role == role;
+    }
+
+    function isStudent() {
+      return hasRole('student');
+    }
+
+    function isCounselor() {
+      return hasRole('counselor');
+    }
+
+    function isTutor() {
+      return hasRole('tutor');
+    }
+
+    // User profiles
+    match /users/{uid} {
+      // Signed-in users can read profiles (needed to display counselor names to students,
+      // and student lists to counselors/tutors)
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.auth.uid == uid
+                    && request.resource.data.role == 'student';
+      allow update: if isSignedIn() && request.auth.uid == uid
+                    && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+    }
+
+    // Counselor availability slots
+    match /counselorSlots/{slotId} {
+      allow read: if isSignedIn();
+
+      // Counselors can create slots for themselves
+      allow create: if isCounselor()
+                    && (
+                      !('counselorId' in request.resource.data)
+                      || request.resource.data.counselorId == request.auth.uid
+                    );
+
+      // Counselors can update/delete their own slots (or legacy slots without counselorId).
+      // Students may only atomically book an available slot or release their own pending slot.
+      allow update: if (
+        isCounselor() && (
+          !('counselorId' in resource.data)
+          || resource.data.counselorId == null
+          || resource.data.counselorId == request.auth.uid
+        )
+      ) || (
+        isStudent()
+        && (resource.data.status == 'available' || !('status' in resource.data))
+        && resource.data.isBooked != true
+        && request.resource.data.isBooked == true
+        && request.resource.data.status == 'booked'
+        && request.resource.data.bookedByUid == request.auth.uid
+      ) || (
+        isStudent()
+        && resource.data.status == 'booked'
+        && resource.data.bookedByUid == request.auth.uid
+        && request.resource.data.isBooked == false
+        && request.resource.data.status == 'available'
+        && request.resource.data.bookedByUid == null
+      );
+
+      allow delete: if isCounselor()
+                    && resource.data.isBooked != true
+                    && (
+                      !('counselorId' in resource.data)
+                      || resource.data.counselorId == null
+                      || resource.data.counselorId == request.auth.uid
+                    );
+    }
+
+    // Counseling appointments (atomic booking records linked to studentId & counselorId)
+    match /appointments/{appointmentId} {
+      // Students can only read their own appointments; counselors read their own (or legacy unassigned)
+      allow read: if isSignedIn() && (
+        resource.data.studentId == request.auth.uid
+        || (isCounselor() && (
+          !('counselorId' in resource.data)
+          || resource.data.counselorId == null
+          || resource.data.counselorId == request.auth.uid
+        ))
+      );
+
+      // Students can only create pending appointments for themselves
+      allow create: if isStudent()
+                    && request.resource.data.studentId == request.auth.uid
+                    && request.resource.data.status == 'pending'
+                    && request.resource.data.slotId is string
+                    && request.resource.data.reason is string
+                    && request.resource.data.reason.size() > 0;
+
+      // Students can only cancel their own pending appointments;
+      // Counselors can approve/reject/complete their own (or unassigned legacy) appointments
+      allow update: if (
+        isStudent()
+        && resource.data.studentId == request.auth.uid
+        && resource.data.status == 'pending'
+        && request.resource.data.status == 'cancelled'
+        && request.resource.data.studentId == resource.data.studentId
+        && request.resource.data.slotId == resource.data.slotId
+      ) || (
+        isCounselor()
+        && (
+          !('counselorId' in resource.data)
+          || resource.data.counselorId == null
+          || resource.data.counselorId == request.auth.uid
+        )
+        && request.resource.data.status in ['approved', 'rejected', 'completed', 'cancelled']
+      );
+
+      allow delete: if false;
+    }
+
+    // Counselor chats (optional booking — chatting always allowed for student & counselor)
+    match /counselorChats/{studentId} {
+      allow read, create, update: if isSignedIn() && (
+        request.auth.uid == studentId || isCounselor() || isTutor()
+      );
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow read, create, update: if isSignedIn() && (
+          request.auth.uid == studentId || isCounselor() || isTutor()
+        );
+        allow delete: if false;
+      }
+    }
+
+    // AI Chats
+    match /aiChats/{studentId} {
+      allow read, write: if isSignedIn() && (request.auth.uid == studentId || isCounselor() || isTutor());
+      match /{document=**} {
+        allow read, write: if isSignedIn() && (request.auth.uid == studentId || isCounselor() || isTutor());
+      }
+    }
+
+    // Student journals & mood logs
+    match /studentJournals/{docId} {
+      allow read: if isSignedIn() && (
+        resource.data.studentId == request.auth.uid || isCounselor()
+      );
+      allow create: if isStudent() && request.resource.data.studentId == request.auth.uid;
+      allow update, delete: if isStudent() && resource.data.studentId == request.auth.uid;
+    }
+
+    match /studentMoodLogs/{docId} {
+      allow read: if isSignedIn() && (
+        resource.data.studentId == request.auth.uid || isCounselor() || isTutor()
+      );
+      allow create: if isStudent() && request.resource.data.studentId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Notifications & alerts
+    match /studentNotifications/{notifId} {
+      allow read: if isSignedIn() && (
+        resource.data.studentUid == request.auth.uid
+        || resource.data.studentId == request.auth.uid
+        || isCounselor()
+      );
+      allow create: if isCounselor() || (isSignedIn() && request.resource.data.studentUid == request.auth.uid);
+      allow update, delete: if isSignedIn() && (
+        resource.data.studentUid == request.auth.uid
+        || resource.data.studentId == request.auth.uid
+      );
+    }
+
+    match /counselorNotifications/{notifId} {
+      allow read, update, delete: if isCounselor();
+      allow create: if isSignedIn();
+    }
+
+    match /tutorNotifications/{notifId} {
+      allow read, update, delete: if isTutor();
+      allow create: if isCounselor() || isTutor();
+    }
+
+    match /tutor_requests/{reqId} {
+      allow read: if isCounselor() || isTutor();
+      allow create: if isTutor();
+      allow update: if isCounselor() || isTutor();
+      allow delete: if false;
+    }
+
+    match /alerts/{alertId} {
+      allow read, update, delete: if isCounselor();
+      allow create: if isSignedIn();
+    }
+  }
+}

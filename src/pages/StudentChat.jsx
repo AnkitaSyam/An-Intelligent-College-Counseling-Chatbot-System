@@ -1,20 +1,17 @@
 import React, { useState, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import CounselorSidebar from '../components/CounselorSidebar';
 import StudentCard from '../components/StudentCard';
 import ChatInterface from '../components/ChatInterface';
 import { db } from '../firebaseConfig';
-import { collection, onSnapshot, addDoc, deleteDoc, doc, serverTimestamp } from 'firebase/firestore';
-import { Calendar, Plus, Trash2, X } from 'lucide-react';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { Calendar } from 'lucide-react';
 
 const StudentChat = () => {
     const [selectedStudent, setSelectedStudent] = useState(null);
     const [students, setStudents] = useState([]);
     const [allChats, setAllChats] = useState({});
     const [loading, setLoading] = useState(true);
-    const [showSlotsManager, setShowSlotsManager] = useState(false);
-    const [slots, setSlots] = useState([]);
-    const [newSlotDate, setNewSlotDate] = useState('');
-    const [newSlotTime, setNewSlotTime] = useState('');
 
     // ── Load real students from Firestore (users with role 'student') ──
     useEffect(() => {
@@ -38,35 +35,8 @@ const StudentChat = () => {
             setAllChats(chatsData);
         });
         
-        // ── Load available slots ──
-        const slotsUnsub = onSnapshot(collection(db, 'counselorSlots'), (snapshot) => {
-            const slotsData = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-            // sort by date and time
-            slotsData.sort((a, b) => new Date(`${a.date}T${a.time}`) - new Date(`${b.date}T${b.time}`));
-            setSlots(slotsData);
-        });
-        
-        return () => {
-            unsub();
-            slotsUnsub();
-        };
+        return () => unsub();
     }, []);
-
-    const handleAddSlot = async (e) => {
-        e.preventDefault();
-        if (!newSlotDate || !newSlotTime) return;
-        await addDoc(collection(db, 'counselorSlots'), {
-            date: newSlotDate,
-            time: newSlotTime,
-            createdAt: serverTimestamp()
-        });
-        setNewSlotDate('');
-        setNewSlotTime('');
-    };
-
-    const handleDeleteSlot = async (slotId) => {
-        await deleteDoc(doc(db, 'counselorSlots', slotId));
-    };
 
     // Check if student has sent the last message (new message indicator)
     const checkHasNewMessage = (studentId) => {
@@ -90,13 +60,13 @@ const StudentChat = () => {
                         <h1 className="text-3xl font-bold text-gray-800">Chat with Students</h1>
                         <p className="text-gray-500 mt-2">Select a student to view messages and details.</p>
                     </div>
-                    <button 
-                        onClick={() => setShowSlotsManager(true)}
+                    <Link 
+                        to="/counselor-dashboard#slot-management-section"
                         className="flex items-center space-x-2 bg-primary text-white px-4 py-2 rounded-lg hover:bg-secondary hover:text-primary transition-colors shadow-sm"
                     >
                         <Calendar size={18} />
                         <span>Manage Slots</span>
-                    </button>
+                    </Link>
                 </header>
 
                 <div className="flex-1 flex gap-6 overflow-hidden pb-8">
@@ -142,69 +112,6 @@ const StudentChat = () => {
                     </div>
                 </div>
             </main>
-
-            {/* Slot Manager Modal */}
-            {showSlotsManager && (
-                <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-                    <div className="bg-card rounded-2xl p-6 w-full max-w-md shadow-xl border border-gray-100">
-                        <div className="flex justify-between items-center mb-6">
-                            <h3 className="font-bold text-xl text-gray-800 flex items-center gap-2">
-                                <Calendar size={24} className="text-primary" />
-                                Manage Slots
-                            </h3>
-                            <button onClick={() => setShowSlotsManager(false)} className="text-gray-400 hover:text-gray-800 transition-colors">
-                                <X size={20} />
-                            </button>
-                        </div>
-                        
-                        <form onSubmit={handleAddSlot} className="mb-6 bg-gray-50 p-4 rounded-xl border border-gray-100">
-                            <h4 className="font-semibold text-sm text-gray-700 mb-3">Add New Slot</h4>
-                            <div className="flex gap-3 mb-3">
-                                <input 
-                                    type="date" 
-                                    value={newSlotDate}
-                                    onChange={e => setNewSlotDate(e.target.value)}
-                                    className="flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary bg-white"
-                                    required
-                                />
-                                <input 
-                                    type="time" 
-                                    value={newSlotTime}
-                                    onChange={e => setNewSlotTime(e.target.value)}
-                                    className="flex-1 border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-primary bg-white"
-                                    required
-                                />
-                            </div>
-                            <button type="submit" className="w-full bg-primary text-white py-2 rounded-lg text-sm font-medium hover:bg-secondary hover:text-primary transition-colors flex items-center justify-center gap-2">
-                                <Plus size={16} /> Add Slot
-                            </button>
-                        </form>
-
-                        <h4 className="font-semibold text-sm text-gray-700 mb-3">Current Slots</h4>
-                        <div className="space-y-2 max-h-[40vh] overflow-y-auto pr-1">
-                            {slots.length === 0 ? (
-                                <p className="text-sm text-gray-500 text-center py-4 bg-gray-50 rounded-lg">No slots available</p>
-                            ) : (
-                                slots.map(slot => (
-                                    <div key={slot.id} className="flex items-center justify-between p-3 bg-white border border-gray-100 rounded-lg shadow-sm">
-                                        <div>
-                                            <p className="font-medium text-gray-800">{slot.date}</p>
-                                            <p className="text-xs text-gray-500">{slot.time}</p>
-                                        </div>
-                                        <button 
-                                            onClick={() => handleDeleteSlot(slot.id)}
-                                            className="text-red-500 hover:bg-red-50 p-2 rounded-md transition-colors"
-                                            title="Delete Slot"
-                                        >
-                                            <Trash2 size={16} />
-                                        </button>
-                                    </div>
-                                ))
-                            )}
-                        </div>
-                    </div>
-                </div>
-            )}
         </div>
     );
 };

@@ -107,12 +107,14 @@ const ChatInterface = ({ student }) => {
 
     const handleApproveSlot = async () => {
         if (!chatMetadata?.requestedSlot) return;
+        const reqSlot = chatMetadata.requestedSlot;
         
         try {
             await addDoc(collection(db, 'studentNotifications'), {
-                text: `Your chat slot for ${chatMetadata.requestedSlot.date} at ${chatMetadata.requestedSlot.time} has been approved.`,
+                text: `Your chat slot for ${reqSlot.date} at ${reqSlot.time} has been approved.`,
                 type: 'slot_approval',
                 studentUid: student.id || chatMetadata?.studentId || 'unknown',
+                studentId: student.id || chatMetadata?.studentId || 'unknown',
                 studentEmail: chatMetadata?.studentEmail || student.email || 'unknown',
                 read: false,
                 createdAt: serverTimestamp()
@@ -120,14 +122,24 @@ const ChatInterface = ({ student }) => {
             
             await updateDoc(doc(db, 'counselorChats', chatId), {
                 slotStatus: 'approved',
-                approvedSlot: chatMetadata.requestedSlot,
+                approvedSlot: reqSlot,
                 requestedSlot: null // clear requested
             });
             
             // Sync with global counselorSlots so Dashboard recognizes it
-            if (chatMetadata?.requestedSlot?.slotId) {
-                await updateDoc(doc(db, 'counselorSlots', chatMetadata.requestedSlot.slotId), {
-                    status: 'confirmed'
+            if (reqSlot.slotId) {
+                await updateDoc(doc(db, 'counselorSlots', reqSlot.slotId), {
+                    status: 'confirmed',
+                    isBooked: true,
+                    updatedAt: serverTimestamp()
+                }).catch(() => {});
+            }
+
+            // Sync with appointments collection
+            if (reqSlot.appointmentId) {
+                await updateDoc(doc(db, 'appointments', reqSlot.appointmentId), {
+                    status: 'approved',
+                    updatedAt: serverTimestamp()
                 }).catch(() => {});
             }
         } catch (e) {
@@ -136,29 +148,44 @@ const ChatInterface = ({ student }) => {
     };
 
     const handleRejectSlot = async () => {
+        const reqSlot = chatMetadata?.requestedSlot;
         try {
             await addDoc(collection(db, 'studentNotifications'), {
                 text: `Your requested chat slot was rejected. Please select another slot.`,
                 type: 'slot_rejection',
                 studentUid: student.id || chatMetadata?.studentId || 'unknown',
+                studentId: student.id || chatMetadata?.studentId || 'unknown',
                 studentEmail: chatMetadata?.studentEmail || student.email || 'unknown',
                 read: false,
                 createdAt: serverTimestamp()
             });
             
             await updateDoc(doc(db, 'counselorChats', chatId), {
-                slotStatus: 'pending',
+                slotStatus: 'rejected',
                 requestedSlot: null
             });
             
             // Free the slot in counselorSlots so it is available again
-            if (chatMetadata?.requestedSlot?.slotId) {
-                await updateDoc(doc(db, 'counselorSlots', chatMetadata.requestedSlot.slotId), {
+            if (reqSlot?.slotId) {
+                await updateDoc(doc(db, 'counselorSlots', reqSlot.slotId), {
                     status: 'available',
                     isBooked: false,
                     bookedBy: null,
                     bookedByEmail: null,
-                    bookedByUid: null
+                    bookedByUid: null,
+                    appointmentId: null,
+                    reason: '',
+                    notes: '',
+                    updatedAt: serverTimestamp()
+                }).catch(() => {});
+            }
+
+            // Sync with appointments collection so student sees Rejected status in My Appointments
+            if (reqSlot?.appointmentId) {
+                await updateDoc(doc(db, 'appointments', reqSlot.appointmentId), {
+                    status: 'rejected',
+                    remark: 'Rejected from counselor chat',
+                    updatedAt: serverTimestamp()
                 }).catch(() => {});
             }
         } catch (e) {
