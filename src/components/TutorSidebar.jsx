@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { MessageSquare, LogOut, Settings as SettingsIcon, Bell } from 'lucide-react';
-import { db } from '../firebaseConfig';
+import { db, auth } from '../firebaseConfig';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { signOut } from 'firebase/auth';
 
 const TutorSidebar = () => {
     const navigate = useNavigate();
@@ -28,7 +29,12 @@ const TutorSidebar = () => {
         return () => unsub();
     }, []);
 
-    const handleLogout = () => {
+    const handleLogout = async () => {
+        try {
+            await signOut(auth);
+        } catch {
+            // ignore signOut errors and clear local session
+        }
         localStorage.removeItem('tutor_currentUser');
         navigate('/tutor-login');
     };

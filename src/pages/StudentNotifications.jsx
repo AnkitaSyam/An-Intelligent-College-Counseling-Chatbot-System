@@ -2,10 +2,11 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Sidebar from '../components/Sidebar';
 import { Bell, MessageSquare, CalendarCheck, Info } from 'lucide-react';
-import { db } from '../firebaseConfig';
+import { db, auth } from '../firebaseConfig';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
-    collection, query, where, orderBy, onSnapshot,
-    writeBatch, getDocs, doc
+    collection, query, where, onSnapshot,
+    writeBatch, doc
 } from 'firebase/firestore';
 
 const StudentNotifications = () => {
@@ -20,31 +21,45 @@ const StudentNotifications = () => {
             return;
         }
 
-        const user = JSON.parse(currentUserStr);
+        let unsubNotifs = null;
+        const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+            if (unsubNotifs) {
+                unsubNotifs();
+                unsubNotifs = null;
+            }
+            if (!fbUser) {
+                setLoading(false);
+                return;
+            }
 
-        // Real-time listener for this student's notifications
-        // Completely removed index-dependent rules to prevent crashing. All filtering done locally.
-        const q = query(
-            collection(db, 'studentNotifications')
-        );
+            const q = query(
+                collection(db, 'studentNotifications'),
+                where('studentUid', '==', fbUser.uid)
+            );
 
-        const unsub = onSnapshot(q, (snapshot) => {
-            let data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-            
-            // Temporary debug: Remove all filtering to ensure ANY notification renders
-            // If it renders now, we know the studentUid/email properties were mismatched.
-            
-            // Sort notifications locally (descending order, newest first)
-            data.sort((a, b) => {
-                const timeA = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
-                const timeB = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
-                return timeB - timeA;
-            });
-            setNotifications(data);
-            setLoading(false);
+            unsubNotifs = onSnapshot(
+                q,
+                (snapshot) => {
+                    const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+                    data.sort((a, b) => {
+                        const timeA = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+                        const timeB = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+                        return timeB - timeA;
+                    });
+                    setNotifications(data);
+                    setLoading(false);
+                },
+                (err) => {
+                    console.error('Error loading student notifications:', err);
+                    setLoading(false);
+                }
+            );
         });
 
-        return () => unsub();
+        return () => {
+            unsubAuth();
+            if (unsubNotifs) unsubNotifs();
+        };
     }, [navigate]);
 
     const clearNotifications = async () => {

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LogIn } from 'lucide-react';
 import { auth, db } from '../firebaseConfig';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 
 const TutorLogin = () => {
@@ -36,6 +36,7 @@ const TutorLogin = () => {
                     }));
                     navigate('/tutor-dashboard');
                 } else {
+                    await signOut(auth);
                     setError('Access denied. This is not a tutor account.');
                 }
             } else {

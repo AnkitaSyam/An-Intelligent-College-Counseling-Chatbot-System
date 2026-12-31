@@ -3,27 +3,67 @@ import { NavLink, useNavigate } from 'react-router-dom';
 import { LayoutDashboard, Bell, Settings, LogOut, Shield, Menu, X } from 'lucide-react';
 import { db, auth } from '../firebaseConfig';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
-import { signOut } from 'firebase/auth';
+import { signOut, onAuthStateChanged } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore';
 
 const CounselorSidebar = ({ responsive = false }) => {
     const navigate = useNavigate();
     const [unreadCount, setUnreadCount] = useState(0);
     const [mobileOpen, setMobileOpen] = useState(false);
 
-    // ── Real-time unread notification count from Firestore ──
+    // ── Real-time unread notification count from Firestore (only after counselor auth is verified) ──
     useEffect(() => {
-        const q = query(
-            collection(db, 'counselorNotifications'),
-            where('read', '==', false)
-        );
-        const unsub = onSnapshot(q, (snapshot) => {
-            setUnreadCount(snapshot.size);
+        let unsubNotifs = null;
+        let active = true;
+
+        const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
+            if (unsubNotifs) {
+                unsubNotifs();
+                unsubNotifs = null;
+            }
+            if (!fbUser) {
+                setUnreadCount(0);
+                return;
+            }
+            try {
+                const snap = await getDoc(doc(db, 'users', fbUser.uid));
+                if (!active || !snap.exists() || snap.data().role !== 'counselor') {
+                    setUnreadCount(0);
+                    return;
+                }
+            } catch {
+                return;
+            }
+
+            const q = query(
+                collection(db, 'counselorNotifications'),
+                where('read', '==', false)
+            );
+            unsubNotifs = onSnapshot(
+                q,
+                (snapshot) => {
+                    setUnreadCount(snapshot.size);
+                },
+                () => {
+                    setUnreadCount(0);
+                }
+            );
         });
-        return () => unsub();
+
+        return () => {
+            active = false;
+            unsubAuth();
+            if (unsubNotifs) unsubNotifs();
+        };
     }, []);
 
     const handleLogout = async () => {
-        await signOut(auth);
+        try {
+            await signOut(auth);
+        } catch {
+            // ignore signOut errors and clear local session
+        }
+        localStorage.removeItem('counselor_currentUser');
         navigate('/counselor-login');
     };
 

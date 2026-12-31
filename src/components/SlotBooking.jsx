@@ -23,10 +23,11 @@ import {
     Ban,
     Trash2
 } from 'lucide-react';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
     collection,
     doc,
+    getDoc,
     onSnapshot,
     query,
     where,
@@ -68,15 +69,11 @@ const SlotBooking = () => {
     const myAppointmentsRef = useRef(null);
     const step2Ref = useRef(null);
 
-    // Auth & profile
-    const [authUser, setAuthUser] = useState(() => auth.currentUser);
-    const [profile, setProfile] = useState(() => {
-        try {
-            return JSON.parse(localStorage.getItem('counseling_currentUser') || 'null');
-        } catch {
-            return null;
-        }
-    });
+    // Auth & verified student profile (prevents stale counselor sessions from leaking into Student Portal)
+    const [authUser, setAuthUser] = useState(null);
+    const [authReady, setAuthReady] = useState(false);
+    const [verifiedStudent, setVerifiedStudent] = useState(null);
+    const [sessionIssue, setSessionIssue] = useState(null); // { message, role }
     const [counselorMap, setCounselorMap] = useState({});
     const [defaultCounselor, setDefaultCounselor] = useState(null);
 
@@ -114,15 +111,24 @@ const SlotBooking = () => {
     const [customRequest, setCustomRequest] = useState('');
     const [isSendingRequest, setIsSendingRequest] = useState(false);
 
-    const activeUid = authUser?.uid || profile?.uid || null;
+    const activeUid = verifiedStudent?.uid || null;
     const studentName =
-        profile?.fullName ||
-        profile?.name ||
-        authUser?.displayName ||
-        profile?.email ||
-        authUser?.email ||
+        verifiedStudent?.fullName ||
+        verifiedStudent?.name ||
+        (authUser && verifiedStudent ? authUser.displayName : '') ||
+        verifiedStudent?.email ||
         'Student';
-    const studentEmail = profile?.email || authUser?.email || '';
+    const studentEmail = verifiedStudent?.email || (authUser && verifiedStudent ? authUser.email : '') || '';
+
+    const handleSwitchToStudentLogin = async () => {
+        try {
+            await signOut(auth);
+        } catch {
+            // ignore
+        }
+        localStorage.removeItem('counseling_currentUser');
+        navigate('/');
+    };
 
     const showToast = (type, message) => {
         setToast({ type, message });
@@ -134,40 +140,106 @@ const SlotBooking = () => {
         return () => clearTimeout(timer);
     }, [toast]);
 
-    // Sync Firebase Auth state and load student profile
+    // Sync Firebase Auth state and verify the signed-in account is actually a student
     useEffect(() => {
-        const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+        let cancelled = false;
+        const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
+            if (cancelled) return;
             setAuthUser(fbUser);
+
             if (!fbUser) {
+                setVerifiedStudent(null);
+                setSessionIssue({
+                    role: null,
+                    message: 'Your Firebase session has expired. Please sign in to the Student Portal again.'
+                });
                 setLoadingSlots(false);
                 setLoadingAppointments(false);
+                setAuthReady(true);
+                return;
+            }
+
+            try {
+                const userSnap = await getDoc(doc(db, 'users', fbUser.uid));
+                if (cancelled) return;
+
+                if (!userSnap.exists()) {
+                    setVerifiedStudent(null);
+                    setSessionIssue({
+                        role: null,
+                        message: 'Student profile not found in Firestore. Please sign in or register again.'
+                    });
+                    setLoadingSlots(false);
+                    setLoadingAppointments(false);
+                    setAuthReady(true);
+                    return;
+                }
+
+                const userData = userSnap.data();
+                if (userData.role !== 'student') {
+                    // Prevents counselor/tutor auth sessions from overwriting the student name or querying as wrong role
+                    setVerifiedStudent(null);
+                    setSessionIssue({
+                        role: userData.role || 'other',
+                        message: `This browser is currently signed in to Firebase as a ${userData.role || 'non-student'} (${userData.fullName || userData.name || userData.email}). Please sign out and log in as a student to book or view appointments.`
+                    });
+                    setSlotsError('');
+                    setAppointmentsError('');
+                    setLoadingSlots(false);
+                    setLoadingAppointments(false);
+                    setAuthReady(true);
+                    return;
+                }
+
+                const cleanProfile = { ...userData, uid: fbUser.uid };
+                setVerifiedStudent(cleanProfile);
+                setSessionIssue(null);
+                setSlotsError('');
+                setAppointmentsError('');
+                try {
+                    localStorage.setItem('counseling_currentUser', JSON.stringify(cleanProfile));
+                } catch {
+                    // ignore storage quota errors
+                }
+            } catch (err) {
+                if (cancelled) return;
+                console.error('Error verifying student session:', err);
+                setVerifiedStudent(null);
+                setSessionIssue({
+                    role: null,
+                    message: getFirestoreErrorMessage(err, 'Unable to verify your student session.')
+                });
+                setLoadingSlots(false);
+                setLoadingAppointments(false);
+            } finally {
+                if (!cancelled) setAuthReady(true);
             }
         });
-        return () => unsubAuth();
+
+        return () => {
+            cancelled = true;
+            unsubAuth();
+        };
     }, []);
 
-    // Load counselor profiles (to display real counselor names)
+    // Load counselor profiles (strictly role === 'counselor') to display real counselor names
     useEffect(() => {
-        if (!activeUid) return;
+        if (!authReady || !activeUid) return;
+        const q = query(collection(db, 'users'), where('role', '==', 'counselor'));
         const unsub = onSnapshot(
-            collection(db, 'users'),
+            q,
             (snapshot) => {
                 const cMap = {};
                 let firstCounselor = null;
                 snapshot.docs.forEach((d) => {
                     const data = d.data();
-                    if (d.id === activeUid) {
-                        setProfile((prev) => ({ ...(prev || {}), ...data, uid: d.id }));
-                    }
-                    if (data.role === 'counselor') {
-                        const cInfo = {
-                            uid: d.id,
-                            name: data.fullName || data.name || data.email || 'College Counselor',
-                            email: data.email || ''
-                        };
-                        cMap[d.id] = cInfo;
-                        if (!firstCounselor) firstCounselor = cInfo;
-                    }
+                    const cInfo = {
+                        uid: d.id,
+                        name: data.fullName || data.name || data.email || 'College Counselor',
+                        email: data.email || ''
+                    };
+                    cMap[d.id] = cInfo;
+                    if (!firstCounselor) firstCounselor = cInfo;
                 });
                 setCounselorMap(cMap);
                 setDefaultCounselor(firstCounselor);
@@ -177,11 +249,11 @@ const SlotBooking = () => {
             }
         );
         return () => unsub();
-    }, [activeUid]);
+    }, [authReady, activeUid]);
 
-    // Real-time listener for counselor slots
+    // Real-time listener for counselor slots (runs only after student auth is verified)
     useEffect(() => {
-        if (!activeUid) return;
+        if (!authReady || !activeUid) return;
         setLoadingSlots(true);
         setSlotsError('');
 
@@ -194,6 +266,7 @@ const SlotBooking = () => {
                     return getSlotStartTime(a).localeCompare(getSlotStartTime(b));
                 });
                 setAllSlots(rows);
+                setSlotsError('');
                 setLoadingSlots(false);
             },
             (err) => {
@@ -204,11 +277,11 @@ const SlotBooking = () => {
         );
 
         return () => unsub();
-    }, [activeUid]);
+    }, [authReady, activeUid]);
 
-    // Real-time listener for student's own appointments
+    // Real-time listener for student's own appointments (strictly scoped to verified student UID)
     useEffect(() => {
-        if (!activeUid) return;
+        if (!authReady || !activeUid) return;
         setLoadingAppointments(true);
         setAppointmentsError('');
 
@@ -227,6 +300,7 @@ const SlotBooking = () => {
                     return getSlotStartTime(b).localeCompare(getSlotStartTime(a));
                 });
                 setAppointments(rows);
+                setAppointmentsError('');
                 setLoadingAppointments(false);
             },
             (err) => {
@@ -237,7 +311,7 @@ const SlotBooking = () => {
         );
 
         return () => unsub();
-    }, [activeUid]);
+    }, [authReady, activeUid]);
 
     // Resolve counselor display name for a slot or appointment
     const resolveCounselor = useCallback((record) => {
@@ -813,6 +887,26 @@ const SlotBooking = () => {
                     })}
                 </div>
             </div>
+
+            {/* Session Mismatch / Re-login Banner */}
+            {sessionIssue && (
+                <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="flex items-start gap-3">
+                        <AlertCircle size={20} className="flex-shrink-0 mt-0.5 text-amber-600" />
+                        <div className="text-sm">
+                            <p className="font-semibold">Student session needs verification</p>
+                            <p className="mt-0.5 text-amber-800">{sessionIssue.message}</p>
+                        </div>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={handleSwitchToStudentLogin}
+                        className="px-4 py-2 rounded-xl bg-[#41431B] text-white text-xs font-semibold hover:bg-[#525524] transition-colors whitespace-nowrap self-start sm:self-auto"
+                    >
+                        Log In as Student
+                    </button>
+                </div>
+            )}
 
             {/* Error Banner */}
             {slotsError && (

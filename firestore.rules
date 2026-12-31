@@ -30,8 +30,8 @@ service cloud.firestore {
 
     // User profiles
     match /users/{uid} {
-      // Signed-in users can read profiles (needed to display counselor names to students,
-      // and student lists to counselors/tutors)
+      // Signed-in users can read profiles (students need counselor names;
+      // counselors and tutors need student lists)
       allow read: if isSignedIn();
       allow create: if isSignedIn() && request.auth.uid == uid
                     && request.resource.data.role == 'student';
@@ -42,58 +42,58 @@ service cloud.firestore {
 
     // Counselor availability slots
     match /counselorSlots/{slotId} {
+      // Signed-in students and counselors can view available slots
       allow read: if isSignedIn();
 
-      // Counselors can create slots for themselves
+      // Counselors can create slots for themselves (or unassigned legacy format)
       allow create: if isCounselor()
                     && (
                       !('counselorId' in request.resource.data)
+                      || request.resource.data.counselorId == null
                       || request.resource.data.counselorId == request.auth.uid
                     );
 
-      // Counselors can update/delete their own slots (or legacy slots without counselorId).
-      // Students may only atomically book an available slot or release their own pending slot.
+      // Counselors can update their own slots (or legacy unassigned slots).
+      // Students may only atomically book an available slot or cancel their own pending booking.
       allow update: if (
         isCounselor() && (
-          !('counselorId' in resource.data)
-          || resource.data.counselorId == null
-          || resource.data.counselorId == request.auth.uid
+          resource.data.get('counselorId', null) == null
+          || resource.data.get('counselorId', null) == request.auth.uid
         )
       ) || (
         isStudent()
-        && (resource.data.status == 'available' || !('status' in resource.data))
-        && resource.data.isBooked != true
+        && resource.data.get('status', 'available') == 'available'
+        && resource.data.get('isBooked', false) != true
         && request.resource.data.isBooked == true
         && request.resource.data.status == 'booked'
         && request.resource.data.bookedByUid == request.auth.uid
       ) || (
         isStudent()
-        && resource.data.status == 'booked'
-        && resource.data.bookedByUid == request.auth.uid
+        && resource.data.get('status', '') == 'booked'
+        && resource.data.get('bookedByUid', '') == request.auth.uid
         && request.resource.data.isBooked == false
         && request.resource.data.status == 'available'
         && request.resource.data.bookedByUid == null
       );
 
+      // Counselors can only delete unbooked slots they own (or legacy unassigned slots)
       allow delete: if isCounselor()
-                    && resource.data.isBooked != true
+                    && resource.data.get('isBooked', false) != true
                     && (
-                      !('counselorId' in resource.data)
-                      || resource.data.counselorId == null
-                      || resource.data.counselorId == request.auth.uid
+                      resource.data.get('counselorId', null) == null
+                      || resource.data.get('counselorId', null) == request.auth.uid
                     );
     }
 
     // Counseling appointments (atomic booking records linked to studentId & counselorId)
     match /appointments/{appointmentId} {
-      // Students can only read their own appointments; counselors read their own (or legacy unassigned)
+      // Students can only read their own appointments (query with where('studentId', '==', uid)).
+      // Counselors can only read their own appointments or unassigned legacy ones
+      // (query with where('counselorId', '==', uid) and/or where('counselorId', '==', null)).
       allow read: if isSignedIn() && (
         resource.data.studentId == request.auth.uid
-        || (isCounselor() && (
-          !('counselorId' in resource.data)
-          || resource.data.counselorId == null
-          || resource.data.counselorId == request.auth.uid
-        ))
+        || (isCounselor() && resource.data.counselorId == request.auth.uid)
+        || (isCounselor() && resource.data.counselorId == null)
       );
 
       // Students can only create pending appointments for themselves
@@ -104,8 +104,8 @@ service cloud.firestore {
                     && request.resource.data.reason is string
                     && request.resource.data.reason.size() > 0;
 
-      // Students can only cancel their own pending appointments;
-      // Counselors can approve/reject/complete their own (or unassigned legacy) appointments
+      // Students can only cancel their own pending appointments.
+      // Counselors can approve, reject, complete, or cancel their own (or unassigned) appointments.
       allow update: if (
         isStudent()
         && resource.data.studentId == request.auth.uid
@@ -116,10 +116,11 @@ service cloud.firestore {
       ) || (
         isCounselor()
         && (
-          !('counselorId' in resource.data)
-          || resource.data.counselorId == null
-          || resource.data.counselorId == request.auth.uid
+          resource.data.get('counselorId', null) == null
+          || resource.data.get('counselorId', null) == request.auth.uid
         )
+        && request.resource.data.studentId == resource.data.studentId
+        && request.resource.data.slotId == resource.data.slotId
         && request.resource.data.status in ['approved', 'rejected', 'completed', 'cancelled']
       );
 

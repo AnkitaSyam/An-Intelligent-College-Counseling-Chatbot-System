@@ -129,7 +129,8 @@ const ChatAI = () => {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 45000); 
 
-        const res = await fetch('http://localhost:3001/api/chat', {
+        const apiBaseUrl = (import.meta.env.VITE_API_URL || 'http://localhost:3001').replace(/\/+$/, '');
+        const res = await fetch(`${apiBaseUrl}/api/chat`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ message: userMsg }),

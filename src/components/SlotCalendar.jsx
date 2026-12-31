@@ -15,13 +15,14 @@ import {
     CalendarCheck2,
     CheckCheck
 } from 'lucide-react';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
     collection,
     doc,
+    getDoc,
     onSnapshot,
     query,
-    orderBy,
+    where,
     addDoc,
     setDoc,
     deleteDoc,
@@ -60,14 +61,10 @@ const REQUEST_FILTERS = [
 ];
 
 const SlotCalendar = () => {
-    const [authUser, setAuthUser] = useState(() => auth.currentUser);
-    const [counselorProfile] = useState(() => {
-        try {
-            return JSON.parse(localStorage.getItem('counselor_currentUser') || 'null');
-        } catch {
-            return null;
-        }
-    });
+    const [authUser, setAuthUser] = useState(null);
+    const [authReady, setAuthReady] = useState(false);
+    const [verifiedCounselor, setVerifiedCounselor] = useState(null);
+    const [sessionIssue, setSessionIssue] = useState(null);
 
     const [slots, setSlots] = useState([]);
     const [appointments, setAppointments] = useState([]);
@@ -92,14 +89,24 @@ const SlotCalendar = () => {
     const [actionId, setActionId] = useState(null);
     const [slotDateFilter, setSlotDateFilter] = useState('upcoming'); // 'upcoming' | 'all' | specific date
 
-    const counselorUid = authUser?.uid || counselorProfile?.uid || null;
+    const counselorUid = verifiedCounselor?.uid || null;
     const counselorName =
-        counselorProfile?.fullName ||
-        counselorProfile?.name ||
-        authUser?.displayName ||
-        counselorProfile?.email ||
+        verifiedCounselor?.fullName ||
+        verifiedCounselor?.name ||
+        (authUser && verifiedCounselor ? authUser.displayName : '') ||
+        verifiedCounselor?.email ||
         'College Counselor';
-    const counselorEmail = counselorProfile?.email || authUser?.email || '';
+    const counselorEmail = verifiedCounselor?.email || (authUser && verifiedCounselor ? authUser.email : '') || '';
+
+    const handleSwitchToCounselorLogin = async () => {
+        try {
+            await signOut(auth);
+        } catch {
+            // ignore
+        }
+        localStorage.removeItem('counselor_currentUser');
+        window.location.href = '/counselor-login';
+    };
 
     const showToast = (type, message) => setToast({ type, message });
 
@@ -109,11 +116,72 @@ const SlotCalendar = () => {
         return () => clearTimeout(timer);
     }, [toast]);
 
+    // Wait for Firebase Auth and verify signed-in account has role === 'counselor'
     useEffect(() => {
-        const unsub = onAuthStateChanged(auth, (fbUser) => {
+        let cancelled = false;
+        const unsub = onAuthStateChanged(auth, async (fbUser) => {
+            if (cancelled) return;
             setAuthUser(fbUser);
+
+            if (!fbUser) {
+                setVerifiedCounselor(null);
+                setSessionIssue('Your Firebase session has expired. Please sign in to the Counselor Portal again.');
+                setLoadingSlots(false);
+                setLoadingAppointments(false);
+                setAuthReady(true);
+                return;
+            }
+
+            try {
+                const userSnap = await getDoc(doc(db, 'users', fbUser.uid));
+                if (cancelled) return;
+
+                if (!userSnap.exists()) {
+                    setVerifiedCounselor(null);
+                    setSessionIssue('Counselor profile not found in Firestore. Please check your users document.');
+                    setLoadingSlots(false);
+                    setLoadingAppointments(false);
+                    setAuthReady(true);
+                    return;
+                }
+
+                const userData = userSnap.data();
+                if (userData.role !== 'counselor') {
+                    setVerifiedCounselor(null);
+                    setSessionIssue(
+                        `This browser is currently signed in to Firebase as a ${userData.role || 'non-counselor'} (${userData.fullName || userData.name || userData.email}). Please sign out and log in as a counselor to manage slots and appointments.`
+                    );
+                    setErrorMsg('');
+                    setLoadingSlots(false);
+                    setLoadingAppointments(false);
+                    setAuthReady(true);
+                    return;
+                }
+
+                const cleanProfile = { ...userData, uid: fbUser.uid };
+                setVerifiedCounselor(cleanProfile);
+                setSessionIssue(null);
+                setErrorMsg('');
+                try {
+                    localStorage.setItem('counselor_currentUser', JSON.stringify(cleanProfile));
+                } catch {
+                    // ignore
+                }
+            } catch (err) {
+                if (cancelled) return;
+                console.error('Error verifying counselor session:', err);
+                setVerifiedCounselor(null);
+                setSessionIssue(getFirestoreErrorMessage(err, 'Unable to verify your counselor session.'));
+                setLoadingSlots(false);
+                setLoadingAppointments(false);
+            } finally {
+                if (!cancelled) setAuthReady(true);
+            }
         });
-        return () => unsub();
+        return () => {
+            cancelled = true;
+            unsub();
+        };
     }, []);
 
     // Auto-adjust endTime when switching to single mode or changing duration
@@ -125,25 +193,23 @@ const SlotCalendar = () => {
         }
     }, [mode, startTime, duration]);
 
-    // Real-time listener for counselor slots
+    // Real-time listener for counselor slots (runs only after counselor auth is verified)
     useEffect(() => {
+        if (!authReady || !counselorUid) return;
         setLoadingSlots(true);
-        const q = query(collection(db, 'counselorSlots'), orderBy('date', 'asc'));
+
         const unsub = onSnapshot(
-            q,
+            collection(db, 'counselorSlots'),
             (snapshot) => {
                 const rows = snapshot.docs
                     .map((d) => ({ id: d.id, ...d.data() }))
-                    .filter((s) => {
-                        // Show slots belonging to this counselor, plus legacy unassigned slots
-                        if (!counselorUid) return true;
-                        return !s.counselorId || s.counselorId === counselorUid;
-                    });
+                    .filter((s) => !s.counselorId || s.counselorId === counselorUid);
                 rows.sort((a, b) => {
                     if ((a.date || '') !== (b.date || '')) return (a.date || '').localeCompare(b.date || '');
                     return getSlotStartTime(a).localeCompare(getSlotStartTime(b));
                 });
                 setSlots(rows);
+                setErrorMsg('');
                 setLoadingSlots(false);
             },
             (err) => {
@@ -153,42 +219,83 @@ const SlotCalendar = () => {
             }
         );
         return () => unsub();
-    }, [counselorUid]);
+    }, [authReady, counselorUid]);
 
-    // Real-time listener for appointments
+    // Real-time listeners for counselor appointments (strictly scoped queries that pass Firestore rules static validation)
     useEffect(() => {
+        if (!authReady || !counselorUid) return;
         setLoadingAppointments(true);
-        const unsub = onSnapshot(
-            collection(db, 'appointments'),
-            (snapshot) => {
-                const rows = snapshot.docs
-                    .map((d) => ({ id: d.id, ...d.data() }))
-                    .filter((a) => {
-                        if (!counselorUid) return true;
-                        return !a.counselorId || a.counselorId === counselorUid;
-                    });
-                rows.sort((a, b) => {
-                    const statusOrder = { pending: 0, approved: 1, completed: 2, rejected: 3, cancelled: 4 };
-                    const aKey = getAppointmentStatusMeta(a.status).key;
-                    const bKey = getAppointmentStatusMeta(b.status).key;
-                    if (statusOrder[aKey] !== statusOrder[bKey]) {
-                        return (statusOrder[aKey] ?? 9) - (statusOrder[bKey] ?? 9);
-                    }
-                    const dCmp = (a.date || '').localeCompare(b.date || '');
-                    if (dCmp !== 0) return dCmp;
-                    return (a.startTime || '').localeCompare(b.startTime || '');
-                });
-                setAppointments(rows);
+
+        let ownRows = [];
+        let unassignedRows = [];
+        let ownLoaded = false;
+        let unassignedLoaded = false;
+
+        const sortAndCommit = () => {
+            const mergedMap = new Map();
+            [...ownRows, ...unassignedRows].forEach((row) => mergedMap.set(row.id, row));
+            const rows = Array.from(mergedMap.values());
+            rows.sort((a, b) => {
+                const statusOrder = { pending: 0, approved: 1, completed: 2, rejected: 3, cancelled: 4 };
+                const aKey = getAppointmentStatusMeta(a.status).key;
+                const bKey = getAppointmentStatusMeta(b.status).key;
+                if (statusOrder[aKey] !== statusOrder[bKey]) {
+                    return (statusOrder[aKey] ?? 9) - (statusOrder[bKey] ?? 9);
+                }
+                const dCmp = (a.date || '').localeCompare(b.date || '');
+                if (dCmp !== 0) return dCmp;
+                return (a.startTime || '').localeCompare(b.startTime || '');
+            });
+            setAppointments(rows);
+            if (ownLoaded || unassignedLoaded) {
                 setLoadingAppointments(false);
+            }
+        };
+
+        const ownQuery = query(
+            collection(db, 'appointments'),
+            where('counselorId', '==', counselorUid)
+        );
+        const unassignedQuery = query(
+            collection(db, 'appointments'),
+            where('counselorId', '==', null)
+        );
+
+        const unsubOwn = onSnapshot(
+            ownQuery,
+            (snapshot) => {
+                ownRows = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+                ownLoaded = true;
+                setErrorMsg('');
+                sortAndCommit();
             },
             (err) => {
-                console.error('Error loading appointments:', err);
+                console.error('Error loading counselor appointments:', err);
                 setErrorMsg(getFirestoreErrorMessage(err, 'Failed to load appointment requests.'));
+                ownLoaded = true;
                 setLoadingAppointments(false);
             }
         );
-        return () => unsub();
-    }, [counselorUid]);
+
+        const unsubUnassigned = onSnapshot(
+            unassignedQuery,
+            (snapshot) => {
+                unassignedRows = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+                unassignedLoaded = true;
+                sortAndCommit();
+            },
+            (err) => {
+                console.warn('Unassigned appointments query error:', err);
+                unassignedLoaded = true;
+                sortAndCommit();
+            }
+        );
+
+        return () => {
+            unsubOwn();
+            unsubUnassigned();
+        };
+    }, [authReady, counselorUid]);
 
     // Merge any legacy booked counselorSlots that don't yet have an appointments document
     const allRequests = useMemo(() => {
@@ -616,6 +723,22 @@ const SlotCalendar = () => {
                         aria-label="Dismiss"
                     >
                         <XCircle size={16} />
+                    </button>
+                </div>
+            )}
+
+            {sessionIssue && (
+                <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-sm">
+                    <div className="flex items-start gap-3">
+                        <AlertCircle size={18} className="flex-shrink-0 mt-0.5 text-amber-600" />
+                        <p>{sessionIssue}</p>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={handleSwitchToCounselorLogin}
+                        className="px-4 py-2 rounded-xl bg-[#41431B] text-white text-xs font-semibold hover:bg-[#525524] transition-colors whitespace-nowrap self-start sm:self-auto"
+                    >
+                        Log In as Counselor
                     </button>
                 </div>
             )}

@@ -6,14 +6,67 @@ import Groq from "groq-sdk";
 dotenv.config();
 
 const app = express();
-app.use(cors({ origin: "http://localhost:5173" }));
+
+const normalizeOrigin = (url) => (url || "").trim().replace(/\/+$/, "");
+
+const defaultDevOrigins = [
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  "http://localhost:4173"
+];
+
+const configuredOrigins = (process.env.FRONTEND_URL || "")
+  .split(",")
+  .map(normalizeOrigin)
+  .filter(Boolean);
+
+const allowedOrigins = new Set([...defaultDevOrigins, ...configuredOrigins]);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow requests with no Origin header (e.g., health checks, curl, server-to-server)
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.has(normalizeOrigin(origin))) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin ${origin} not allowed by CORS`));
+    },
+    methods: ["GET", "POST", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"]
+  })
+);
 app.use(express.json());
 
-const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
+let groqClient = null;
+const getGroqClient = () => {
+  if (!process.env.GROQ_API_KEY) return null;
+  if (!groqClient) {
+    groqClient = new Groq({ apiKey: process.env.GROQ_API_KEY });
+  }
+  return groqClient;
+};
+
+app.get("/", (_req, res) => {
+  res.json({ status: "ok", service: "college-counseling-api" });
+});
+
+app.get("/health", (_req, res) => {
+  res.json({
+    status: "ok",
+    groqConfigured: Boolean(process.env.GROQ_API_KEY)
+  });
+});
 
 app.post("/api/chat", async (req, res) => {
   const { message } = req.body;
   if (!message) return res.status(400).json({ error: "Message required" });
+
+  const groq = getGroqClient();
+  if (!groq) {
+    console.error("GROQ_API_KEY is not configured.");
+    return res.status(500).json({ error: "AI service is not configured on the server." });
+  }
 
   const prompt = `
 You are a college counseling assistant. You ONLY answer questions related to:
@@ -53,11 +106,19 @@ Rules:
     const raw = completion.choices[0].message.content;
     const parsed = JSON.parse(raw);
     res.json(parsed);
-
   } catch (err) {
     console.error("Error:", err.message);
     res.status(500).json({ error: err.message });
   }
 });
 
-app.listen(3001, () => console.log("Server running on http://localhost:3001"));
+const PORT = process.env.PORT || 3001;
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Server running on port ${PORT}`);
+  if (!process.env.GROQ_API_KEY) {
+    console.warn("Warning: GROQ_API_KEY is not set. /api/chat requests will fail until configured.");
+  }
+  if (configuredOrigins.length === 0) {
+    console.warn("Warning: FRONTEND_URL is not set. Only localhost dev origins are allowed by CORS.");
+  }
+});

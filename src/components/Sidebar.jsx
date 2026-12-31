@@ -2,8 +2,9 @@ import React from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { LayoutDashboard, LogOut, CalendarDays, Bell, Settings as SettingsIcon, PenLine, Menu, X } from 'lucide-react';
 import { useState, useEffect } from 'react';
-import { db } from '../firebaseConfig';
-import { collection, onSnapshot, query } from 'firebase/firestore';
+import { db, auth } from '../firebaseConfig';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 
 const Sidebar = ({ responsive = false }) => {
     const navigate = useNavigate();
@@ -11,27 +12,47 @@ const Sidebar = ({ responsive = false }) => {
     const [mobileOpen, setMobileOpen] = useState(false);
 
     useEffect(() => {
-        const userStr = localStorage.getItem('counseling_currentUser');
-        if (!userStr) return;
-        const user = JSON.parse(userStr);
-        if (!user || !user.uid) return;
+        let unsubNotifs = null;
+        const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+            if (unsubNotifs) {
+                unsubNotifs();
+                unsubNotifs = null;
+            }
+            if (!fbUser) {
+                setUnreadCount(0);
+                return;
+            }
 
-        // Fetch all and filter locally to bypass Firebase composite index errors
-        const q = query(collection(db, 'studentNotifications'));
-        const unsub = onSnapshot(q, (snapshot) => {
-            let count = 0;
-            snapshot.docs.forEach(doc => {
-                const d = doc.data();
-                if ((d.studentId === user.uid || d.userId === user.uid) && d.read === false) {
-                    count++;
+            const q = query(
+                collection(db, 'studentNotifications'),
+                where('studentUid', '==', fbUser.uid)
+            );
+            unsubNotifs = onSnapshot(
+                q,
+                (snapshot) => {
+                    let count = 0;
+                    snapshot.docs.forEach((docSnap) => {
+                        if (docSnap.data().read === false) count++;
+                    });
+                    setUnreadCount(count);
+                },
+                () => {
+                    setUnreadCount(0);
                 }
-            });
-            setUnreadCount(count);
+            );
         });
-        return () => unsub();
+        return () => {
+            unsubAuth();
+            if (unsubNotifs) unsubNotifs();
+        };
     }, []);
 
-    const handleLogout = () => {
+    const handleLogout = async () => {
+        try {
+            await signOut(auth);
+        } catch {
+            // ignore signOut errors and clear local session
+        }
         localStorage.removeItem('counseling_currentUser');
         navigate('/');
     };

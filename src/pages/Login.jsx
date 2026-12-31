@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { LogIn } from 'lucide-react';
 import { auth, db } from '../firebaseConfig';
-import { signInWithEmailAndPassword } from 'firebase/auth';
+import { signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 
 const Login = () => {
@@ -30,6 +30,7 @@ const Login = () => {
 
                 // Step 3 - Make sure it is a student not counselor
                 if (userData.role !== 'student') {
+                    await signOut(auth);
                     setError('Please use the Counselor Portal to login.');
                     setLoading(false);
                     return;
